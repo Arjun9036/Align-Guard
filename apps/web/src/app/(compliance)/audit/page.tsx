@@ -1,7 +1,7 @@
 "use client";
 
-import React, { useEffect, useState } from "react";
-import { Search } from "lucide-react";
+import React, { useCallback, useEffect, useState } from "react";
+import { RefreshCw, Search } from "lucide-react";
 import { AppShell } from "@/components/app-shell";
 import { SpotlightCard } from "@/components/spotlight-card";
 import { api, AuditLogItem } from "@/lib/api-client";
@@ -10,13 +10,34 @@ export default function AuditLogPage() {
   const [logs, setLogs] = useState<AuditLogItem[]>([]);
   const [query, setQuery] = useState("");
   const [error, setError] = useState<string | null>(null);
+  const [loading, setLoading] = useState(false);
+
+  const loadLogs = useCallback(async () => {
+    setLoading(true);
+    setError(null);
+    try {
+      const data = await api.getAuditLogs();
+      setLogs(data);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to load audit logs");
+    } finally {
+      setLoading(false);
+    }
+  }, []);
 
   useEffect(() => {
-    void api
-      .getAuditLogs()
-      .then(setLogs)
-      .catch((err) => setError(err instanceof Error ? err.message : "Failed to load audit logs"));
-  }, []);
+    void loadLogs();
+    const onFocus = () => void loadLogs();
+    const onVisibility = () => {
+      if (!document.hidden) void loadLogs();
+    };
+    window.addEventListener("focus", onFocus);
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      window.removeEventListener("focus", onFocus);
+      document.removeEventListener("visibilitychange", onVisibility);
+    };
+  }, [loadLogs]);
 
   const filtered = logs.filter((l) => {
     const q = query.trim().toLowerCase();
@@ -24,12 +45,27 @@ export default function AuditLogPage() {
     return (
       l.action.toLowerCase().includes(q) ||
       l.actor_id.toLowerCase().includes(q) ||
-      l.entity_type.toLowerCase().includes(q)
+      l.entity_type.toLowerCase().includes(q) ||
+      JSON.stringify(l.payload_json).toLowerCase().includes(q)
     );
   });
 
   return (
-    <AppShell title="Immutable Audit Ledger" subtitle="Append-only event timeline across policies, evaluations, waivers, and escalations">
+    <AppShell
+      title="Immutable Audit Ledger"
+      subtitle="Append-only event timeline across policies, evaluations, waivers, and escalations"
+      actions={
+        <button
+          type="button"
+          onClick={() => void loadLogs()}
+          disabled={loading}
+          className="inline-flex items-center gap-1.5 rounded-xl border border-white/15 bg-white/5 px-3.5 py-2 text-xs font-semibold text-white transition hover:bg-white/10 disabled:opacity-50"
+        >
+          <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />
+          Refresh
+        </button>
+      }
+    >
       {error ? (
         <div role="alert" className="rounded-xl border border-rose-500/30 bg-rose-500/10 px-4 py-3 text-sm text-rose-300">
           {error}
@@ -40,7 +76,7 @@ export default function AuditLogPage() {
             <div className="relative w-full max-w-sm">
               <Search className="pointer-events-none absolute left-3 top-2.5 h-4 w-4 text-slate-500" />
               <input
-                placeholder="Filter by action, actor, or entity..."
+                placeholder="Filter by action, actor, entity, or notes..."
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
                 className="w-full rounded-xl border border-white/15 bg-white/5 py-2 pl-9 pr-3 text-sm text-white placeholder:text-slate-500 focus:border-emerald-400 focus:outline-none"
