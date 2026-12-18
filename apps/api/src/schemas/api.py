@@ -52,6 +52,11 @@ class EvidenceCreateRequest(BaseModel):
     validity_days: int | None = 365
 
 
+class EvidenceReviewRequest(BaseModel):
+    decision: Literal["verified", "rejected"]
+    notes: str = ""
+
+
 class WaiverCreateRequest(BaseModel):
     assignment_id: str
     rule_key: str

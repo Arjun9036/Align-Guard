@@ -116,6 +116,7 @@ export interface AssignmentItem {
     status: string;
     due_at: string;
     escalation_level: number;
+    evidence_type?: string | null;
   }>;
 }
 
@@ -329,20 +330,30 @@ export const api = {
       method: "POST",
       body: formData,
     }),
-  decidePolicy: (versionId: string, decision: "approve" | "reject", approvedBy = "Compliance Lead") =>
+  decidePolicy: (versionId: string, decision: "approve" | "reject", approvedBy = "Compliance Lead", notes = "") =>
     request<{ version: PolicyVersionItem; impact: Record<string, unknown> | null }>(
       `/policies/${versionId}/decision`,
       {
         method: "POST",
-        body: JSON.stringify({ decision, approved_by: approvedBy }),
+        body: JSON.stringify({ decision, approved_by: approvedBy, notes }),
       }
     ),
   getEvidence: (personId?: string) =>
     request<EvidenceItem[]>(personId ? `/evidence?person_id=${encodeURIComponent(personId)}` : "/evidence"),
-  submitEvidence: (payload: { person_id: string; evidence_type: string; validity_days?: number }) =>
+  submitEvidence: (payload: {
+    person_id: string;
+    evidence_type: string;
+    validity_days?: number;
+    verification_status?: "pending" | "verified";
+  }) =>
     request<Record<string, unknown>>("/evidence", {
       method: "POST",
-      body: JSON.stringify({ ...payload, verification_status: "verified" }),
+      body: JSON.stringify({ verification_status: "pending", ...payload }),
+    }),
+  reviewEvidence: (evidenceId: string, decision: "verified" | "rejected", notes = "") =>
+    request<Record<string, unknown>>(`/evidence/${evidenceId}/review`, {
+      method: "POST",
+      body: JSON.stringify({ decision, notes }),
     }),
   uploadEvidenceFile: (formData: FormData) =>
     request<Record<string, unknown>>("/evidence/upload", {

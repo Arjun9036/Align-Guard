@@ -43,6 +43,7 @@ class AppropriatenessFinding(BaseModel):
     conflicting_rule_ref: str | None = None
     message: str
     recommendation: str
+    source: Literal["rules", "ai"] = "rules"  # deterministic check vs. LLM reviewer
 
 
 class AppropriatenessReport(BaseModel):

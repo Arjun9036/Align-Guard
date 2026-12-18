@@ -11,13 +11,13 @@
 
 ## Pre-Recording Setup (Clean Reset)
 ```bash
-# Terminal 1 — Backend
-cd "/Users/arjungoyal/Align Guard/apps/api"
-rm -f alignguard.db
-.venv/bin/uvicorn main:app --reload --port 8000
+# Terminal 1 — Backend (from the repo root; see README for first-time setup)
+cd apps/api
+rm -f alignguard.db            # Windows: del alignguard.db
+uvicorn main:app --app-dir src --reload --port 8000
 
 # Terminal 2 — Frontend
-cd "/Users/arjungoyal/Align Guard/apps/web"
+cd apps/web
 npm run dev
 ```
 * Open `http://localhost:3000` in full-screen browser (Role = `Admin`).
@@ -74,7 +74,7 @@ npm run dev
 ---
 
 ### Scene 5 — Remediation, RBAC & Audit Trail (`2:55 – 3:30`)
-* **Screen 5A (Evidence Vault `/evidence`):** Select **Sophia Chen**, pick **`AWS SAA Certification`**, attach any PDF/image, click **`Save Evidence`** $\rightarrow$ restores Sophia to **`COMPLIANT`** (check expiry countdown bar).
+* **Screen 5A (Evidence Vault `/evidence`):** Select **Sophia Chen**, pick **`AWS SAA Certification`**, attach any PDF/image, click **`Submit for Verification`** $\rightarrow$ the card shows **`PENDING`** (an upload alone never makes anyone compliant). Click **`Verify`** as the reviewer $\rightarrow$ restores Sophia to **`COMPLIANT`** and closes her remediation task (check expiry countdown bar).
 * **Screen 5B (RBAC & Audit `/audit`):** Switch **Role** dropdown from `Admin` $\rightarrow$ `Recruiter` (page refreshes and enforces `403 Forbidden`), then switch back to **`Compliance`** to reveal the **Immutable Audit Ledger** recording every action.
 * **Closing Narration:**  
   *"Every policy change, AI audit, screening verdict, waiver, and certificate renewal is logged in an immutable audit trail—turning client compliance from spreadsheet chaos into an automated, explainable workflow."*

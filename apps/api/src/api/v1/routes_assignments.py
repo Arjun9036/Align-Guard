@@ -5,7 +5,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from core.security import AuthUser, get_current_user, require_roles
-from db.models.compliance import ProjectAssignment
+from db.models.compliance import ComplianceEvaluation, ProjectAssignment
 from db.models.governance import RemediationTask, WaiverRequest
 from db.models.organization import Client, Person, Project
 from db.models.policy import PolicyVersion
@@ -278,6 +278,17 @@ def list_assignments(db: Session = Depends(get_db)) -> list[dict]:
     for a in assignments:
         person = db.get(Person, a.person_id)
         project = db.get(Project, a.project_id)
+        # Evidence each failing rule actually needs, from the latest deterministic evaluation
+        latest_eval = db.scalar(
+            select(ComplianceEvaluation)
+            .where(ComplianceEvaluation.assignment_id == a.id)
+            .order_by(ComplianceEvaluation.evaluated_at.desc())
+        )
+        needed_evidence = {
+            r["rule_key"]: r.get("evidence_type")
+            for r in (latest_eval.rule_results_json if latest_eval else []) or []
+            if r.get("status") == "FAIL"
+        }
         open_tasks = db.scalars(
             select(RemediationTask).where(
                 RemediationTask.assignment_id == a.id,
@@ -307,6 +318,7 @@ def list_assignments(db: Session = Depends(get_db)) -> list[dict]:
                         "status": t.status,
                         "due_at": t.due_at.isoformat(),
                         "escalation_level": t.escalation_level,
+                        "evidence_type": needed_evidence.get(t.rule_key),
                     }
                     for t in open_tasks
                 ],

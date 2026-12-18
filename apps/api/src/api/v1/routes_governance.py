@@ -13,13 +13,18 @@ from db.models.compliance import EvidenceRecord
 from db.models.governance import AuditLog, NotificationLog, RemediationTask, WaiverRequest
 from db.models.organization import Person
 from db.session import get_db
-from schemas.api import EvidenceCreateRequest, WaiverCreateRequest, WaiverDecisionRequest
+from schemas.api import EvidenceCreateRequest, EvidenceReviewRequest, WaiverCreateRequest, WaiverDecisionRequest
 from services.governance_service import (
+    EVIDENCE_REVIEWER_ROLES,
     add_evidence_and_reevaluate,
     create_waiver_request,
     decide_waiver_request,
+    review_evidence,
     run_monitoring_sweep,
 )
+
+ALLOWED_EVIDENCE_EXTENSIONS = {".pdf", ".png", ".jpg", ".jpeg", ".doc", ".docx", ".txt"}
+MAX_EVIDENCE_BYTES = 10 * 1024 * 1024
 
 router = APIRouter(tags=["Governance & Audit"])
 
@@ -56,18 +61,34 @@ def list_evidence(
 @router.post("/evidence")
 def create_evidence(
     req: EvidenceCreateRequest,
-    _user: AuthUser = Depends(get_current_user),
+    user: AuthUser = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> dict:
+    # Only reviewers can record evidence as already verified; anyone else submits it for review.
+    can_verify = user.role in EVIDENCE_REVIEWER_ROLES
+    status = req.verification_status if can_verify else "pending"
     return add_evidence_and_reevaluate(
         db,
         person_id=req.person_id,
         evidence_type=req.evidence_type,
         document_uri=req.document_uri,
-        verification_status=req.verification_status,
-        verified_by=req.verified_by,
+        verification_status=status,
+        verified_by=(req.verified_by or user.full_name) if status == "verified" else None,
         validity_days=req.validity_days,
     )
+
+
+@router.post("/evidence/{evidence_id}/review")
+def review_evidence_record(
+    evidence_id: str,
+    req: EvidenceReviewRequest,
+    user: AuthUser = Depends(require_roles("compliance", "manager")),
+    db: Session = Depends(get_db),
+) -> dict:
+    try:
+        return review_evidence(db, evidence_id=evidence_id, decision=req.decision, reviewer=user.full_name, notes=req.notes)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
 
 
 @router.post("/evidence/upload")
@@ -76,22 +97,35 @@ async def upload_evidence_file(
     evidence_type: str = Form(...),
     validity_days: int = Form(365),
     file: UploadFile = File(...),
-    user: AuthUser = Depends(get_current_user),
+    _user: AuthUser = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> dict:
+    safe_name = Path(file.filename or "evidence.bin").name
+    if Path(safe_name).suffix.lower() not in ALLOWED_EVIDENCE_EXTENSIONS:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Unsupported file type. Allowed: {', '.join(sorted(ALLOWED_EVIDENCE_EXTENSIONS))}",
+        )
+    content = await file.read()
+    if len(content) > MAX_EVIDENCE_BYTES:
+        raise HTTPException(status_code=413, detail="Evidence file is larger than 10 MB.")
+    if not db.get(Person, person_id):
+        raise HTTPException(status_code=404, detail=f"Person '{person_id}' not found")
+
     storage_dir = Path(settings.evidence_storage_dir)
     storage_dir.mkdir(parents=True, exist_ok=True)
-    safe_name = Path(file.filename or "evidence.bin").name
     dest = storage_dir / f"{uuid.uuid4()}_{safe_name}"
-    dest.write_bytes(await file.read())
+    dest.write_bytes(content)
 
+    # An uploaded document is only a claim: it stays 'pending' until a reviewer verifies it
+    # (POST /evidence/{id}/review). Uploading a file can never make someone compliant by itself.
     return add_evidence_and_reevaluate(
         db,
         person_id=person_id,
         evidence_type=evidence_type,
         document_uri=f"vault://{dest.name}",
-        verification_status="verified",
-        verified_by=user.full_name,
+        verification_status="pending",
+        verified_by=None,
         validity_days=validity_days if validity_days > 0 else None,
     )
 

@@ -1,5 +1,9 @@
 # AlignGuard — System Architecture
 
+> **Scope note:** this document describes the target architecture. Components such as Temporal, pgvector search,
+> object storage, GraphQL, Teams delivery and HRIS sync are on the roadmap; see
+> [README → Implemented vs. Roadmap](../README.md#implemented-vs-roadmap) for what the code does today.
+
 ## 1. Architectural Philosophy: Hybrid Deterministic + Agentic Design
 
 Compliance decisions directly affect hiring eligibility, client SLAs, and legal exposure. Therefore, AlignGuard separates **probabilistic AI reasoning** from **deterministic enforcement**:
@@ -224,12 +228,12 @@ A scheduled daily/hourly job in the **Workflow Engine** monitors:
 
 * **Explainability:** Every rule evaluation stores the exact `clause_ref`, rule version, input attribute values, and pass/fail reason. Zero silent AI decisions.
 * **PII & Data Minimization:** Sensitive documents (passports, background checks) stored encrypted at rest with signed short-lived URLs; LLMs receive anonymized or structured attribute metadata rather than raw PII documents whenever possible.
-* **Idempotent Workflows:** Policy activation and notification dispatch use idempotency keys so retries never spam employees with duplicate notices.
+* **Idempotent Workflows:** Policy decisions are state-guarded (only `in_review` drafts can be decided, so retries return 409 instead of re-running impact), change-impact notices go only to people with *new* gaps, and expiry reminders are de-duplicated per 30/14/7/1-day window.
 * **Auditability:** Every state change (`PolicyVersion`, `ComplianceEvaluation`, `WaiverRequest`, `NotificationTask`) writes to `AuditLog`.
 
 ---
 
-## 7. Recommended Tech Stack
+## 7. Recommended Tech Stack (target)
 
 * **Frontend:** Next.js (TypeScript) + Tailwind CSS + shadcn/ui (role-based dashboards for Recruiters, PMs, Compliance Reviewers, and Employee Self-Service).
 * **Backend API:** Python (FastAPI) or TypeScript (NestJS) — FastAPI pairs cleanly with LLM/agent SDKs and Pydantic rule validation.

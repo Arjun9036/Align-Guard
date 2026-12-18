@@ -57,3 +57,36 @@ def test_compute_policy_diff():
     assert diff["removed"][0]["rule_key"] == "old_tool"
     assert len(diff["tightened"]) == 1
     assert diff["tightened"][0]["rule_key"] == "nda"
+
+
+def _cond_rule(scope: str, key: str, condition: dict, severity: str = "hard_blocker", grace: int = 0) -> CompiledRule:
+    base = _rule(scope, key, severity, grace)
+    return CompiledRule(**{**base.__dict__, "condition_json": condition})
+
+
+def test_project_cannot_replace_baseline_requirement_on_a_tie():
+    """Same severity + grace used to let the project's (weaker) predicate win outright."""
+    company = _cond_rule("company", "background_check", {"operator": "has_verified_evidence", "evidence_type": "bg_check_tier2"})
+    project = _cond_rule("project", "background_check", {"operator": "has_verified_evidence", "evidence_type": "bg_check_standard"})
+
+    merged = compile_effective_policy_stack([company, project])[0]
+    assert merged.condition_json["operator"] == "all"
+    assert {"operator": "has_verified_evidence", "evidence_type": "bg_check_tier2"} in merged.condition_json["conditions"]
+    assert "+" in merged.clause_ref  # both clauses are cited
+
+
+def test_merged_rule_takes_strictest_fields_from_every_layer():
+    company = _rule("company", "soc2", "hard_blocker", 30)
+    project = _rule("project", "soc2", "provisional", 7)
+    merged = compile_effective_policy_stack([company, project])[0]
+    assert merged.severity == "hard_blocker"
+    assert merged.grace_period_days == 7
+    assert merged.condition_json == company.condition_json  # identical predicates are not duplicated
+
+
+def test_merged_clause_ref_fits_the_task_column():
+    company = _cond_rule("company", "background_check", {"operator": "has_verified_evidence", "evidence_type": "bg_check_tier2"})
+    project = _cond_rule("project", "background_check", {"operator": "has_verified_evidence", "evidence_type": "bg_check_standard"})
+    company = CompiledRule(**{**company.__dict__, "clause_ref": "Section 4.2(a) Background Screening of All Personnel" * 2})
+    merged = compile_effective_policy_stack([company, project])[0]
+    assert len(merged.clause_ref) <= 80

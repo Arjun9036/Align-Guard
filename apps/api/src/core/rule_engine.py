@@ -5,6 +5,7 @@ from datetime import datetime, timezone
 from typing import Any
 
 from core.policy_compiler import CompiledRule
+from core.vocabulary import evidence_types_satisfying
 
 
 def _utc(dt: datetime | None) -> datetime | None:
@@ -34,6 +35,25 @@ class EvaluationVerdict:
     gaps: list[RuleEvaluationResult]
 
 
+def _failing_evidence_type(
+    condition: dict[str, Any],
+    attributes: dict[str, Any],
+    verified_evidence: dict[str, dict[str, Any]],
+    now: datetime,
+) -> str | None:
+    """Evidence type of the first failing has_verified_evidence predicate (for accurate remediation hints)."""
+    op = condition.get("operator")
+    if op == "all":
+        for sub in condition.get("conditions", []):
+            ok, _ = _evaluate_condition(sub, attributes, verified_evidence, now)
+            if not ok:
+                return _failing_evidence_type(sub, attributes, verified_evidence, now)
+        return None
+    if op == "has_verified_evidence":
+        return condition.get("evidence_type")
+    return None
+
+
 def _evaluate_condition(
     condition: dict[str, Any],
     attributes: dict[str, Any],
@@ -51,16 +71,26 @@ def _evaluate_condition(
         return True, "All sub-conditions satisfied"
 
     if op == "has_verified_evidence":
-        ev_type = condition.get("evidence_type")
-        ev = verified_evidence.get(ev_type or "")
-        if not ev:
+        ev_type = condition.get("evidence_type") or ""
+        # Stronger evidence also counts (e.g. a Tier 2 background check satisfies a standard one)
+        candidates = [
+            (t, verified_evidence[t]) for t in sorted(evidence_types_satisfying(ev_type)) if t in verified_evidence
+        ]
+        if not candidates:
             return False, f"Missing verified evidence '{ev_type}'"
-        if ev.get("verification_status") != "verified":
-            return False, f"Evidence '{ev_type}' status is '{ev.get('verification_status')}' (must be verified)"
-        exp = _utc(ev.get("expires_at"))
-        if exp is not None and exp <= now:
-            return False, f"Evidence '{ev_type}' expired on {exp.date().isoformat()}"
-        return True, f"Verified evidence '{ev_type}' is active"
+        failure = ""
+        for held_type, ev in candidates:
+            if ev.get("verification_status") != "verified":
+                failure = failure or f"Evidence '{held_type}' status is '{ev.get('verification_status')}' (must be verified)"
+                continue
+            exp = _utc(ev.get("expires_at"))
+            if exp is not None and exp <= now:
+                failure = failure or f"Evidence '{held_type}' expired on {exp.date().isoformat()}"
+                continue
+            if held_type == ev_type:
+                return True, f"Verified evidence '{ev_type}' is active"
+            return True, f"Verified evidence '{held_type}' (satisfies '{ev_type}') is active"
+        return False, failure
 
     field = condition.get("field", "")
     expected = condition.get("value")
@@ -111,12 +141,19 @@ def evaluate_person_against_rules(
     assigned_utc = _utc(assigned_at)
     rule_eff = rule_effective_dates or {}
 
-    # Index latest verified (or pending/expired for clear messaging) evidence by type
+    # Index the best record per evidence type: verified & unexpired first, then the latest expiry.
+    # (Without this, an old expired record could hide a newly uploaded renewal.)
+    def _rank(ev: dict[str, Any]) -> tuple[int, int, float]:
+        exp = _utc(ev.get("expires_at"))
+        verified = ev.get("verification_status") == "verified"
+        active = exp is None or exp > eval_time
+        return (int(verified and active), int(verified), exp.timestamp() if exp else float("inf"))
+
     evidence_map: dict[str, dict[str, Any]] = {}
     for ev in evidence_records:
         ev_type = ev["evidence_type"]
         current = evidence_map.get(ev_type)
-        if current is None or (ev.get("verification_status") == "verified" and current.get("verification_status") != "verified"):
+        if current is None or _rank(ev) > _rank(current):
             evidence_map[ev_type] = ev
 
     waiver_map: dict[str, dict[str, Any]] = {}
@@ -168,8 +205,14 @@ def evaluate_person_against_rules(
             )
             continue
 
-        # 3. Check grandfathering for existing project staff when policy changed after assignment
-        eff_dt = _utc(rule_eff.get(rule.policy_version_id))
+        # 3. Check grandfathering for existing project staff when the rule was introduced after assignment.
+        # Dates are keyed by rule id (when the rule itself was introduced or last changed), falling back
+        # to the policy version date, so unchanged rules carried into a new version are not grandfathered.
+        # A merged rule (several layers ANDed) is only "new" if EVERY part is new: use the earliest date,
+        # so adding a stricter project rule can never grandfather staff out of an older baseline rule.
+        part_dates = [_utc(rule_eff.get(rid)) for rid in (rule.id, *rule.merged_from_ids)]
+        part_dates = [d for d in part_dates if d is not None]
+        eff_dt = min(part_dates) if part_dates else _utc(rule_eff.get(rule.policy_version_id))
         if (
             is_existing_staff
             and rule.grandfathering_mode == "existing_staff_exempt"
@@ -193,11 +236,22 @@ def evaluate_person_against_rules(
             continue
 
         # 4. Record compliance gap
+        needed_evidence = (
+            _failing_evidence_type(rule.condition_json, person_attributes, evidence_map, eval_time) or rule.evidence_type
+        )
         hint = (
-            f"Submit verified '{rule.evidence_type}' within {rule.grace_period_days} days"
-            if rule.evidence_type
+            f"Submit verified '{needed_evidence}' within {rule.grace_period_days} days"
+            if needed_evidence
             else f"Satisfy requirement: {rule.title}"
         )
+        if (
+            is_existing_staff
+            and rule.grandfathering_mode == "waiver_required"
+            and assigned_utc is not None
+            and eff_dt is not None
+            and assigned_utc < eff_dt
+        ):
+            hint = f"Existing staff may continue only with an approved waiver for [{rule.clause_ref}]. {hint}"
         res = RuleEvaluationResult(
             rule_id=rule.id,
             rule_key=rule.rule_key,
@@ -208,7 +262,7 @@ def evaluate_person_against_rules(
             reason=detail,
             remediation_hint=hint,
             grace_period_days=rule.grace_period_days,
-            evidence_type=rule.evidence_type,
+            evidence_type=needed_evidence,
         )
         results.append(res)
         if rule.severity in ("hard_blocker", "provisional"):

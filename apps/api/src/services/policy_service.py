@@ -15,6 +15,10 @@ from services.audit_service import record_audit_event
 from workflows.policy_change_job import run_policy_change_impact
 
 
+class PolicyStateError(Exception):
+    """Raised when a policy decision is not allowed in the version's current state (HTTP 409)."""
+
+
 def _rules_to_dicts(rules: list[PolicyRule]) -> list[dict]:
     return [
         {
@@ -220,7 +224,25 @@ def approve_and_activate_policy(
     if not version:
         raise ValueError(f"PolicyVersion '{version_id}' not found")
 
+    # Only drafts awaiting review can be decided. This makes the endpoint safe against double-clicks
+    # and retries (no duplicate re-evaluation or duplicate notices) and stops a rejected or superseded
+    # version from being re-activated.
+    if version.status != "in_review":
+        raise PolicyStateError(
+            f"PolicyVersion v{version.version_number} is '{version.status}'; only 'in_review' drafts can be decided."
+        )
+    if decision not in ("approve", "reject"):
+        raise PolicyStateError(f"Unknown decision '{decision}' (use 'approve' or 'reject').")
+
     doc = version.document
+    report = version.appropriateness_report_json or {}
+    is_override = decision == "approve" and report.get("overall_recommendation") == "block_activation"
+    if is_override and not (notes or "").strip():
+        raise PolicyStateError(
+            "The Appropriateness Agent recommended blocking this draft. "
+            "Approving it is a human override and requires justification notes."
+        )
+
     if decision == "reject":
         version.status = "rejected"
         version.approved_by = approved_by
@@ -243,6 +265,11 @@ def approve_and_activate_policy(
             PolicyVersion.id != version.id,
         )
     )
+    if previous_active and previous_active.version_number > version.version_number:
+        raise PolicyStateError(
+            f"A newer version (v{previous_active.version_number}) is already active; "
+            f"v{version.version_number} is stale. Re-submit the changes as a new draft."
+        )
     if previous_active:
         previous_active.status = "superseded"
 
@@ -258,7 +285,12 @@ def approve_and_activate_policy(
         action="policy_version_activated",
         entity_type="PolicyVersion",
         entity_id=version.id,
-        payload={"document_title": doc.title, "version_number": version.version_number, "notes": notes},
+        payload={
+            "document_title": doc.title,
+            "version_number": version.version_number,
+            "notes": notes,
+            "human_override_of_block": is_override,
+        },
     )
     db.flush()
 

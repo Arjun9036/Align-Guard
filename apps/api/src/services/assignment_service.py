@@ -1,5 +1,6 @@
 """Assignment & Compliance Gate service (Applicant Application + Manager Employee Assignment)."""
 
+import json
 from dataclasses import asdict
 from datetime import datetime, timedelta, timezone
 
@@ -13,6 +14,55 @@ from db.models.governance import RemediationTask, WaiverRequest
 from db.models.organization import Person, Project
 from db.models.policy import PolicyDocument, PolicyVersion
 from services.audit_service import record_audit_event
+
+
+# Assignment statuses meaning the person is actually working on the project (vs. still being screened)
+ACTIVE_STAFF_STATUSES = {"compliant", "provisional", "remediation_pending", "non_compliant"}
+
+
+def detect_existing_staff(person: Person | None, assignment: ProjectAssignment) -> bool:
+    """Applicants are never 'existing staff'; employees are once their assignment was allowed to proceed."""
+    if person is None or person.person_type == "applicant":
+        return False
+    return assignment.status in ACTIVE_STAFF_STATUSES
+
+
+def _rule_signature(rule) -> str:
+    return json.dumps(
+        {"condition": rule.condition_json, "severity": rule.severity, "evidence_type": rule.evidence_type},
+        sort_keys=True,
+        default=str,
+    )
+
+
+def _rule_introduced_dates(db: Session, doc: PolicyDocument, active_ver: PolicyVersion) -> dict[str, datetime | None]:
+    """
+    For each rule in the active version, find when its CURRENT requirement first became effective.
+    A rule carried unchanged from v1 into v2 keeps v1's date, so grandfathering only applies to
+    requirements that are genuinely new or changed after a person was assigned.
+    """
+    older_versions = db.scalars(
+        select(PolicyVersion)
+        .where(
+            PolicyVersion.document_id == doc.id,
+            PolicyVersion.version_number < active_ver.version_number,
+            PolicyVersion.status.in_(["superseded", "active"]),
+            PolicyVersion.effective_at.is_not(None),
+        )
+        .order_by(PolicyVersion.version_number.desc())
+    ).all()
+
+    dates: dict[str, datetime | None] = {}
+    for rule in active_ver.rules:
+        introduced = active_ver.effective_at
+        signature = _rule_signature(rule)
+        for older in older_versions:
+            match = next((r for r in older.rules if r.rule_key == rule.rule_key), None)
+            if match is None or _rule_signature(match) != signature:
+                break
+            introduced = older.effective_at
+        dates[rule.id] = introduced
+    return dates
 
 
 def load_effective_project_rules(db: Session, project_id: str) -> tuple[list[CompiledRule], list[dict], dict[str, datetime | None]]:
@@ -52,6 +102,7 @@ def load_effective_project_rules(db: Session, project_id: str) -> tuple[list[Com
             }
         )
         version_eff_dates[active_ver.id] = active_ver.effective_at
+        version_eff_dates.update(_rule_introduced_dates(db, doc, active_ver))
 
         for r in active_ver.rules:
             layered_rules.append(
@@ -118,19 +169,58 @@ def _sync_remediation_tasks(
     return created_or_active
 
 
+def _close_resolved_tasks(db: Session, *, assignment_id: str, verdict) -> tuple[int, set[str]]:
+    """
+    Close open/overdue tasks that no longer apply:
+    - rule now passes -> completed; rule waived/grandfathered -> waived;
+    - rule removed from the effective policy, or downgraded to advisory (non-blocking) -> cancelled.
+    Without this, such a task would later go overdue and escalate the person.
+    Returns (closed_count, rule keys of tasks that are still overdue).
+    """
+    status_by_key = {r.rule_key: r.status for r in verdict.rule_results}
+    failing = {g.rule_key for g in verdict.gaps}
+    closed = 0
+    still_overdue: set[str] = set()
+    open_tasks = db.scalars(
+        select(RemediationTask).where(
+            RemediationTask.assignment_id == assignment_id,
+            RemediationTask.status.in_(["open", "overdue"]),
+        )
+    ).all()
+    for task in open_tasks:
+        if task.rule_key in failing:
+            if task.status == "overdue":
+                still_overdue.add(task.rule_key)
+            continue
+        result = status_by_key.get(task.rule_key)
+        if result == "PASS":
+            task.status = "completed"
+        elif result in ("WAIVED", "GRANDFATHERED"):
+            task.status = "waived"
+        else:
+            task.status = "cancelled"  # rule removed, or now advisory-only (never escalated)
+        closed += 1
+    return closed, still_overdue
+
+
 def evaluate_assignment(
     db: Session,
     *,
     assignment: ProjectAssignment,
     trigger_type: str = "initial_gate",
-    is_existing_staff: bool = False,
+    is_existing_staff: bool | None = None,
     now: datetime | None = None,
 ) -> dict:
-    """Run deterministic compliance evaluation for an assignment and persist snapshot + tasks."""
+    """
+    Run deterministic compliance evaluation for an assignment and persist snapshot + tasks.
+    `is_existing_staff=None` auto-detects from the person type and current assignment status.
+    """
     eval_time = now or datetime.now(timezone.utc)
     person = db.get(Person, assignment.person_id)
     if not person:
         raise ValueError(f"Person '{assignment.person_id}' not found")
+    if is_existing_staff is None:
+        is_existing_staff = detect_existing_staff(person, assignment)
 
     compiled_rules, version_stack, eff_dates = load_effective_project_rules(db, assignment.project_id)
     evidences = db.scalars(select(EvidenceRecord).where(EvidenceRecord.person_id == person.id)).all()
@@ -170,6 +260,12 @@ def evaluate_assignment(
     else:
         assignment.status = "non_compliant" if is_existing_staff else "blocked"
 
+    closed_count, still_overdue = _close_resolved_tasks(db, assignment_id=assignment.id, verdict=verdict)
+    if still_overdue:
+        # A missed deadline that is still unresolved keeps the escalated status; a later
+        # re-evaluation (e.g. another evidence expiring) must not quietly downgrade it.
+        assignment.status = "non_compliant" if is_existing_staff else "blocked"
+
     rule_results_dicts = [asdict(r) for r in verdict.rule_results]
     gaps_dicts = [asdict(g) for g in verdict.gaps]
 
@@ -200,6 +296,7 @@ def evaluate_assignment(
             "entry_channel": assignment.entry_channel,
             "overall_status": verdict.overall_status,
             "gap_count": len(gaps_dicts),
+            "tasks_closed": closed_count,
         },
     )
     db.flush()
@@ -280,6 +377,12 @@ def create_or_evaluate_assignment(
         payload={"project_id": project_id, "person_id": person_id},
     )
 
-    result = evaluate_assignment(db, assignment=assignment, trigger_type="initial_gate", is_existing_staff=False)
+    # A brand-new assignment is screened as a newcomer; re-running the gate on an existing one auto-detects.
+    result = evaluate_assignment(
+        db,
+        assignment=assignment,
+        trigger_type="initial_gate",
+        is_existing_staff=None if existing else False,
+    )
     db.commit()
     return result

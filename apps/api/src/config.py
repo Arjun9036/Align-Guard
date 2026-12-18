@@ -13,6 +13,9 @@ class Settings(BaseSettings):
     llm_provider: str = "heuristic"
     llm_api_key: str | None = None
     llm_model: str = "gemini-2.5-flash"
+    llm_timeout_seconds: float = 20.0
+    llm_max_attempts: int = 2  # retries only on invalid JSON / 429 / 5xx, never on timeouts
+    llm_notification_workers: int = 8  # parallel notification drafting during policy-change impact
 
     # Security & RBAC
     jwt_secret: str = "alignguard-dev-secret-change-in-prod"

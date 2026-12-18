@@ -16,6 +16,7 @@ export default function EvidenceVaultPage() {
   const [file, setFile] = useState<File | null>(null);
   const [toast, setToast] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [reviewingId, setReviewingId] = useState<string | null>(null);
 
   const load = useCallback(async () => {
     try {
@@ -48,11 +49,30 @@ export default function EvidenceVaultPage() {
         await api.submitEvidence({ person_id: personId, evidence_type: evidenceType, validity_days: 365 });
       }
       setFile(null);
-      setToast(`Verified '${evidenceType}' recorded & assignments re-evaluated`);
+      setToast(`'${evidenceType}' submitted - pending reviewer verification`);
       setTimeout(() => setToast(null), 3200);
       await load();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Evidence upload failed");
+    }
+  }
+
+  async function handleReview(evidenceId: string, decision: "verified" | "rejected") {
+    setError(null);
+    setReviewingId(evidenceId);
+    try {
+      await api.reviewEvidence(evidenceId, decision);
+      setToast(
+        decision === "verified"
+          ? "Evidence verified - assignments re-evaluated & tasks closed"
+          : "Evidence rejected - person notified to resubmit"
+      );
+      setTimeout(() => setToast(null), 3200);
+      await load();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Review failed (requires Compliance or Manager role)");
+    } finally {
+      setReviewingId(null);
     }
   }
 
@@ -76,7 +96,10 @@ export default function EvidenceVaultPage() {
       )}
 
       <SpotlightCard className="p-6">
-        <h2 className="text-base font-bold text-white">Upload / Verify Credential</h2>
+        <h2 className="text-base font-bold text-white">Upload Credential</h2>
+        <p className="mt-1 text-xs text-slate-400">
+          Uploads stay <span className="font-semibold text-amber-300">pending</span> until a Compliance or Manager reviewer verifies them below.
+        </p>
         <form onSubmit={handleUpload} className="mt-4 grid gap-4 sm:grid-cols-4">
           <select value={personId} onChange={(e) => setPersonId(e.target.value)} className="rounded-xl border border-white/15 bg-white/5 px-3 py-2 text-sm text-white">
             {persons.map((p) => <option className="bg-[#0e131f]" key={p.id} value={p.id}>{p.full_name}</option>)}
@@ -87,11 +110,12 @@ export default function EvidenceVaultPage() {
             <option className="bg-[#0e131f]" value="mdm_enrolled">MDM Device Enrollment</option>
             <option className="bg-[#0e131f]" value="nda_signed">Signed Client NDA</option>
             <option className="bg-[#0e131f]" value="bg_check_standard">Standard Background Check</option>
+            <option className="bg-[#0e131f]" value="bg_check_tier2">Enhanced (Tier 2) Background Check</option>
           </select>
           <input type="file" onChange={(e) => setFile(e.target.files?.[0] || null)} className="rounded-xl border border-white/15 bg-white/5 p-1.5 text-xs text-slate-300" />
           <button type="submit" className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-gradient-to-r from-emerald-400 to-teal-400 px-4 py-2 text-sm font-bold text-slate-950 hover:brightness-105">
             <Upload className="h-4 w-4" />
-            Save Evidence
+            Submit for Verification
           </button>
         </form>
       </SpotlightCard>
@@ -131,6 +155,27 @@ export default function EvidenceVaultPage() {
                     <div className={`h-full rounded-full ${barColor}`} style={{ width: `${pct}%` }} />
                   </div>
                 </div>
+
+                {r.verification_status === "pending" && (
+                  <div className="mt-4 flex gap-2">
+                    <button
+                      type="button"
+                      disabled={reviewingId === r.id}
+                      onClick={() => void handleReview(r.id, "verified")}
+                      className="flex-1 rounded-lg bg-emerald-400/90 px-3 py-1.5 text-xs font-bold text-slate-950 hover:brightness-105 disabled:opacity-50"
+                    >
+                      Verify
+                    </button>
+                    <button
+                      type="button"
+                      disabled={reviewingId === r.id}
+                      onClick={() => void handleReview(r.id, "rejected")}
+                      className="flex-1 rounded-lg border border-rose-500/40 bg-rose-500/10 px-3 py-1.5 text-xs font-bold text-rose-300 hover:bg-rose-500/20 disabled:opacity-50"
+                    >
+                      Reject
+                    </button>
+                  </div>
+                )}
               </SpotlightCard>
             );
           })}

@@ -10,7 +10,12 @@ from db.models.policy import PolicyVersion
 from db.session import get_db
 from schemas.api import PolicyApprovalRequest, PolicyIngestRequest
 from services.assignment_service import load_effective_project_rules
-from services.policy_service import approve_and_activate_policy, ingest_policy_draft, serialize_policy_version
+from services.policy_service import (
+    PolicyStateError,
+    approve_and_activate_policy,
+    ingest_policy_draft,
+    serialize_policy_version,
+)
 
 router = APIRouter(prefix="/policies", tags=["Policies"])
 
@@ -90,6 +95,8 @@ def decide_policy_version(
             "version": serialize_policy_version(db, ver) if ver else None,
             "impact": impact,
         }
+    except PolicyStateError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
 

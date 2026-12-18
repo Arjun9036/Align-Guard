@@ -3,7 +3,7 @@
 import React, { useState } from "react";
 import Link from "next/link";
 import { CalendarClock, CheckCircle2, FileCheck2, Scale, ShieldCheck, Sparkles, X } from "lucide-react";
-import { api, AssignmentItem, PersonItem } from "@/lib/api-client";
+import { api, AssignmentItem, getStoredRole, PersonItem } from "@/lib/api-client";
 import { ComplianceBadge } from "@/components/compliance-badge";
 
 const RULE_TO_EVIDENCE: Record<string, string> = {
@@ -12,6 +12,11 @@ const RULE_TO_EVIDENCE: Record<string, string> = {
   security_training: "soc2_training",
   device_mdm: "mdm_enrolled",
   cloud_certification: "aws_saa_cert",
+  cloud_certification_azure: "azure_cert",
+  cloud_certification_gcp: "gcp_cert",
+  iso27001_training: "iso27001_training",
+  hipaa_training: "hipaa_training",
+  work_authorization: "work_authorization",
 };
 
 export function AssignmentInspectorDrawer({
@@ -32,14 +37,28 @@ export function AssignmentInspectorDrawer({
 
   const attrs = person?.attributes_json || {};
 
-  async function handleQuickVerify(ruleKey: string, taskId: string) {
+  // Only reviewers can verify evidence; everyone else would just create a pending submission
+  const canVerify = ["admin", "compliance", "manager"].includes(getStoredRole());
+
+  async function handleQuickVerify(ruleKey: string, taskId: string, neededEvidence?: string | null) {
     if (!assignment) return;
     setBusyTaskId(taskId);
     setDrawerError(null);
-    const evType = RULE_TO_EVIDENCE[ruleKey] || ruleKey;
+    // Prefer the evidence the failing rule actually needs (e.g. bg_check_tier2), from the backend
+    const evType = neededEvidence || RULE_TO_EVIDENCE[ruleKey] || ruleKey;
     try {
-      await api.submitEvidence({ person_id: assignment.person_id, evidence_type: evType, validity_days: 365 });
-      onUpdated?.(`Verified '${evType}' for ${assignment.person_name} and re-evaluated.`);
+      // Reviewer action: the API only honours "verified" for Compliance/Manager/Admin roles
+      const res = await api.submitEvidence({
+        person_id: assignment.person_id,
+        evidence_type: evType,
+        validity_days: 365,
+        verification_status: "verified",
+      });
+      onUpdated?.(
+        res.verification_status === "verified"
+          ? `Verified '${evType}' for ${assignment.person_name} and re-evaluated.`
+          : `'${evType}' submitted for review (pending) - a Compliance reviewer must verify it.`
+      );
       onClose();
     } catch (err) {
       setDrawerError(err instanceof Error ? err.message : "Verification failed");
@@ -162,8 +181,9 @@ export function AssignmentInspectorDrawer({
                     <div className="mt-3 flex gap-2">
                       <button
                         type="button"
-                        disabled={busyTaskId === t.id}
-                        onClick={() => void handleQuickVerify(t.rule_key, t.id)}
+                        disabled={busyTaskId === t.id || !canVerify}
+                        title={canVerify ? undefined : "Requires Compliance, Manager, or Admin role"}
+                        onClick={() => void handleQuickVerify(t.rule_key, t.id, t.evidence_type)}
                         className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-lg bg-emerald-500 px-2.5 py-1.5 text-[11px] font-bold text-slate-950 transition hover:bg-emerald-400 disabled:opacity-50"
                       >
                         <CheckCircle2 className="h-3.5 w-3.5" />

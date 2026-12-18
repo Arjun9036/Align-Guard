@@ -15,6 +15,7 @@ export default function AppropriatenessReviewQueuePage() {
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [deciding, setDeciding] = useState(false);
 
   const load = useCallback(async () => {
     try {
@@ -37,19 +38,41 @@ export default function AppropriatenessReviewQueuePage() {
   }, [load]);
 
   async function handleDecision(versionId: string, decision: "approve" | "reject") {
+    if (deciding) return; // guard against double-clicks (the API also rejects repeat decisions)
     setError(null);
+    const draft = policies.find((p) => p.id === versionId);
+    let notes = "";
+    if (decision === "approve" && draft?.appropriateness_report_json?.overall_recommendation === "block_activation") {
+      const reason = window.prompt(
+        "The Appropriateness Agent recommended BLOCKING this draft. Approving is a human override - enter a justification:"
+      );
+      if (!reason || !reason.trim()) return;
+      notes = reason.trim();
+    }
+    setDeciding(true);
     try {
-      const res = await api.decidePolicy(versionId, decision);
-      const impacted = (res.impact as { impacted_count?: number } | null)?.impacted_count ?? 0;
+      const res = await api.decidePolicy(versionId, decision, "Compliance Lead", notes);
+      const impact = res.impact as {
+        impacted_count?: number;
+        staff_compliance_before_pct?: number;
+        staff_compliance_after_pct?: number;
+      } | null;
+      const impacted = impact?.impacted_count ?? 0;
+      const compliance =
+        impact?.staff_compliance_before_pct !== undefined
+          ? ` Staff compliance ${impact.staff_compliance_before_pct}% -> ${impact.staff_compliance_after_pct}%.`
+          : "";
       setToast(
         decision === "approve"
-          ? `Policy activated! Re-evaluated staff (${impacted} impacted).`
+          ? `Policy activated! ${impacted} newly impacted.${compliance}`
           : "Policy draft rejected."
       );
       setTimeout(() => setToast(null), 3500);
       await load();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Decision failed (requires Compliance or Admin role)");
+    } finally {
+      setDeciding(false);
     }
   }
 
@@ -137,15 +160,17 @@ export default function AppropriatenessReviewQueuePage() {
                 <div className="flex items-center gap-2">
                   <button
                     type="button"
+                    disabled={deciding}
                     onClick={() => void handleDecision(activeDraft.id, "reject")}
-                    className="rounded-xl border border-rose-500/40 bg-rose-500/10 px-4 py-2 text-xs font-bold text-rose-300 hover:bg-rose-500/20"
+                    className="disabled:opacity-50 rounded-xl border border-rose-500/40 bg-rose-500/10 px-4 py-2 text-xs font-bold text-rose-300 hover:bg-rose-500/20"
                   >
                     Reject Draft
                   </button>
                   <button
                     type="button"
+                    disabled={deciding}
                     onClick={() => void handleDecision(activeDraft.id, "approve")}
-                    className="rounded-xl bg-gradient-to-r from-emerald-400 to-teal-400 px-4 py-2 text-xs font-bold text-slate-950 shadow-sm hover:brightness-105"
+                    className="disabled:opacity-50 rounded-xl bg-gradient-to-r from-emerald-400 to-teal-400 px-4 py-2 text-xs font-bold text-slate-950 shadow-sm hover:brightness-105"
                   >
                     Approve & Activate
                   </button>

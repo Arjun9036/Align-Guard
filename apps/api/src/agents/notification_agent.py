@@ -1,15 +1,35 @@
 """Change Impact & Notification Composer Agent."""
 
 import json
+import logging
 from datetime import datetime
 from typing import Any
 
 from agents.llm_client import call_structured_llm
 from schemas.agent_outputs import NotificationBundle
 
+logger = logging.getLogger(__name__)
+
 NOTIFICATION_SYSTEM_PROMPT = """You are the AlignGuard Compliance Communication Agent.
 Generate a clear, supportive, actionable compliance remediation email and PM bullet summary.
-Never alter or invent deadlines or rule requirements; cite exact clause_ref and due_at values."""
+Never alter or invent deadlines or rule requirements; cite exact clause_ref and due_at values.
+Always include the deadline date in YYYY-MM-DD form and every clause_ref from the gaps list."""
+
+
+def _bundle_respects_facts(bundle: NotificationBundle, *, gaps: list[dict[str, Any]], due_at: datetime) -> bool:
+    """
+    Guardrail: an AI-drafted notice must contain the exact deterministic deadline date and cite
+    every failed clause. If it softened, dropped, or invented anything, use the template instead.
+    """
+    text = f"{bundle.employee_subject}\n{bundle.employee_message}"
+    if due_at.strftime("%Y-%m-%d") not in text:
+        logger.warning("AI notification dropped/changed the deadline; using deterministic template.")
+        return False
+    missing = [g["clause_ref"] for g in gaps if g.get("clause_ref") and g["clause_ref"] not in text]
+    if missing:
+        logger.warning("AI notification omitted clause refs %s; using deterministic template.", missing)
+        return False
+    return True
 
 
 def compose_remediation_notification(
@@ -39,7 +59,7 @@ def compose_remediation_notification(
         ),
         schema_cls=NotificationBundle,
     )
-    if llm_bundle is not None:
+    if llm_bundle is not None and _bundle_respects_facts(llm_bundle, gaps=gaps, due_at=due_at):
         return llm_bundle
 
     lines = [

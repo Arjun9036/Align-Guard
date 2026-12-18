@@ -198,7 +198,15 @@ def test_full_end_to_end_workflows():
         files={"file": ("soc2_cert.pdf", b"%PDF-1.4 fake cert bytes", "application/pdf")},
     )
     assert ev_upload.status_code == 200
-    assert ev_upload.json()["verification_status"] == "verified"
+    # Uploaded documents are only claims until a reviewer verifies them
+    assert ev_upload.json()["verification_status"] == "pending"
+    assert ev_upload.json()["reevaluated_assignments"] == []
+    reviewed = client.post(
+        f"/api/v1/evidence/{ev_upload.json()['evidence_id']}/review",
+        json={"decision": "verified", "notes": "Certificate checked"},
+    )
+    assert reviewed.status_code == 200
+    assert reviewed.json()["verification_status"] == "verified"
 
     # 9. JWT Auth & RBAC enforcement
     recruiter_login = client.post(

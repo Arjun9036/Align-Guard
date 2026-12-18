@@ -8,6 +8,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy import inspect, text
 
+from agents.llm_client import llm_mode
 from api.v1.routes_assignments import router as assignments_router
 from api.v1.routes_auth import router as auth_router
 from api.v1.routes_governance import router as governance_router
@@ -81,5 +82,6 @@ app.include_router(governance_router, prefix=settings.api_v1_prefix)
 
 
 @app.get("/health")
-def health() -> dict[str, str]:
-    return {"status": "ok", "service": settings.app_name}
+def health() -> dict:
+    # Shows whether the agents run on a real LLM or the deterministic fallback (no hidden mode).
+    return {"status": "ok", "service": settings.app_name, "agents": llm_mode()}
